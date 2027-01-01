@@ -1,0 +1,6 @@
+{
+  "name": "RevuPulse — Amazon Review Extractor",
+  "description": "Production-grade Micro-SaaS for extracting, filtering, analyzing, and exporting Amazon product reviews from any single Amazon URL, powered by PostgreSQL and Drizzle ORM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
