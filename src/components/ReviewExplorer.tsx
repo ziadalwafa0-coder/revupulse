@@ -15,19 +15,28 @@ import {
   formatReviewsToExcelXml,
   formatReviewsToJson,
 } from '../utils/exportFormatters.ts';
+import { formatReviewsForScripts } from '../services/scriptExport.ts';
 
 interface ReviewExplorerProps {
   bundle: JobBundle;
   onForceRefresh: (canonicalUrl: string) => void;
   onSummaryUpdated: (summary: AiReviewSummary) => void;
   authToken: string | null;
+  liveReading: boolean;
 }
+
+const ORIGINS = { live: 'قراءة مباشرة', html: 'صفحة محفوظة', paste: 'نص منسوخ', csv: 'ملف جدول', json: 'ملف JSON' } as const;
+
+/** Reviews that do not state the sorted fact go last, whichever way the list is sorted. */
+const missingLast = <T,>(a: T | null, b: T | null, compare: (x: T, y: T) => number) =>
+  a === null ? (b === null ? 0 : 1) : b === null ? -1 : compare(a, b);
 
 export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
   bundle,
   onForceRefresh,
   onSummaryUpdated,
   authToken,
+  liveReading,
 }) => {
   const { job, product, reviews } = bundle;
   const [activeTab, setActiveTab] = useState<'reviews' | 'ai'>('reviews');
@@ -56,18 +65,18 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
       const q = searchQuery.trim().toLowerCase();
       list = list.filter(
         (r) =>
-          r.title.toLowerCase().includes(q) ||
+          r.title?.toLowerCase().includes(q) ||
           r.body.toLowerCase().includes(q) ||
-          r.reviewerName.toLowerCase().includes(q) ||
+          r.reviewerName?.toLowerCase().includes(q) ||
           (r.variant && r.variant.toLowerCase().includes(q))
       );
     }
 
     list.sort((a, b) => {
-      if (sortBy === 'helpful') return b.helpfulVotes - a.helpfulVotes;
-      if (sortBy === 'newest') return b.reviewDate.localeCompare(a.reviewDate);
-      if (sortBy === 'highest') return b.rating - a.rating;
-      return a.rating - b.rating;
+      if (sortBy === 'helpful') return missingLast(a.helpfulVotes, b.helpfulVotes, (x, y) => y - x);
+      if (sortBy === 'newest') return missingLast(a.reviewDate, b.reviewDate, (x, y) => y.localeCompare(x));
+      if (sortBy === 'highest') return missingLast(a.rating, b.rating, (x, y) => y - x);
+      return missingLast(a.rating, b.rating, (x, y) => x - y);
     });
 
     return list;
@@ -77,8 +86,8 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
     return null;
   }
 
-  const triggerDownload = (format: 'csv' | 'xlsx' | 'json') => {
-    const fileBase = `amazon-reviews-${product.asin}-${product.marketplace}`;
+  const triggerDownload = (format: 'csv' | 'xlsx' | 'json' | 'scripts') => {
+    const fileBase = `${format === 'scripts' ? 'script' : 'amazon'}-reviews-${product.asin}-${product.marketplace}`;
     let content = '';
     let mime = 'text/csv;charset=utf-8';
     let ext = 'csv';
@@ -91,6 +100,10 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
       content = formatReviewsToExcelXml(product, filteredReviews);
       mime = 'application/vnd.ms-excel;charset=utf-8';
       ext = 'xls';
+    } else if (format === 'scripts') {
+      content = formatReviewsForScripts(product, filteredReviews);
+      mime = 'application/json;charset=utf-8';
+      ext = 'json';
     } else {
       content = formatReviewsToJson(product, filteredReviews);
       mime = 'application/json;charset=utf-8';
@@ -142,11 +155,11 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
   };
 
   const breakdownRows = [
-    { star: 5, pct: product.ratingBreakdown?.fiveStar ?? 54 },
-    { star: 4, pct: product.ratingBreakdown?.fourStar ?? 11 },
-    { star: 3, pct: product.ratingBreakdown?.threeStar ?? 12 },
-    { star: 2, pct: product.ratingBreakdown?.twoStar ?? 6 },
-    { star: 1, pct: product.ratingBreakdown?.oneStar ?? 17 },
+    { star: 5, pct: product.ratingBreakdown?.fiveStar ?? null },
+    { star: 4, pct: product.ratingBreakdown?.fourStar ?? null },
+    { star: 3, pct: product.ratingBreakdown?.threeStar ?? null },
+    { star: 2, pct: product.ratingBreakdown?.twoStar ?? null },
+    { star: 1, pct: product.ratingBreakdown?.oneStar ?? null },
   ];
 
   const renderStars = (rating: number) => (
@@ -164,7 +177,8 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
     </div>
   );
 
-  const translateSentimentLabel = (label: string) => {
+  const translateSentimentLabel = (label: string | null) => {
+    if (!label) return 'مفيش نجوم مكتوبة نحسب منها';
     if (label === 'Very Positive') return 'إيجابي جداً';
     if (label === 'Mostly Positive' || label === 'Positive') return 'إيجابي';
     if (label === 'Mixed') return 'متباين / مختلط';
@@ -180,8 +194,8 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
           {/* Right 8 cols in RTL: Product Metadata */}
           <div className="lg:col-span-8 flex flex-col sm:flex-row gap-6 items-start">
             <ProductImage
-              src={product.imageUrl}
-              alt={product.title}
+              src={product.imageUrl ?? ''}
+              alt={product.title ?? product.asin}
               className="w-28 h-28 sm:w-32 sm:h-32 shrink-0"
             />
             <div className="space-y-3 min-w-0 flex-1">
@@ -192,31 +206,45 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                 <span aria-hidden="true">·</span>
                 <span className="font-mono">{product.marketplace}</span>
                 <span aria-hidden="true">·</span>
-                <span>العلامة التجارية: {product.brand}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-bold text-amber-400 font-mono" dir="ltr">
-                  {product.price}
-                </span>
-                <span aria-hidden="true">·</span>
+                {product.brand && (
+                  <>
+                    <span>العلامة التجارية: {product.brand}</span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {product.price && (
+                  <>
+                    <span className="font-bold text-amber-400 font-mono" dir="ltr">
+                      {product.price}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
                 <span>
                   {job.cacheHit
-                    ? 'محفوظ في ذاكرة PostgreSQL الذكية (24 ساعة)'
-                    : `سحب حي مباشر (${job.providerUsed})`}
+                    ? 'ريفيوهات محفوظة عندنا'
+                    : job.providerUsed === 'import'
+                      ? 'ريفيوهات ضفتها بنفسك'
+                      : 'قراءة مباشرة من صفحة المنتج'}
                 </span>
               </div>
 
               <h2 className="text-xl md:text-2xl font-bold text-white leading-snug">
-                {product.title}
+                {product.title ?? `منتج ${product.asin}`}
               </h2>
 
               <div className="flex flex-wrap items-center gap-4 pt-1">
                 <div className="flex items-center gap-2">
-                  {renderStars(Math.round(Number(product.averageRating)))}
-                  <span className="text-sm font-bold text-white font-mono tabular-nums">
-                    {Number(product.averageRating).toFixed(2)}
-                  </span>
+                  {product.averageRating !== null && (
+                    <>
+                      {renderStars(Math.round(Number(product.averageRating)))}
+                      <span className="text-sm font-bold text-white font-mono tabular-nums">
+                        {Number(product.averageRating).toFixed(1)}
+                      </span>
+                    </>
+                  )}
                   <span className="text-xs font-semibold text-amber-400 tabular-nums">
-                    ({reviews.length} مراجعة حقيقية مستخرجة)
+                    ({reviews.length} ريفيو)
                   </span>
                 </div>
 
@@ -230,15 +258,25 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                   <ExternalLink className="w-3 h-3" />
                 </a>
 
-                <button
-                  type="button"
-                  onClick={() => onForceRefresh(product.canonicalUrl)}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-400 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>إعادة السحب المباشر من أمازون (تجاوز الكاش)</span>
-                </button>
+                {liveReading && (
+                  <button
+                    type="button"
+                    onClick={() => onForceRefresh(product.canonicalUrl)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-400 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>قراءة الصفحة من جديد</span>
+                  </button>
+                )}
               </div>
+
+              {job.notes?.length > 0 && (
+                <ul className="text-xs text-slate-400 space-y-1">
+                  {job.notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
 
@@ -246,7 +284,7 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
           <div className="lg:col-span-4 w-full border-t lg:border-t-0 lg:border-r border-slate-800 pt-6 lg:pt-0 lg:pr-8">
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs font-bold text-slate-300">
-                توزيع التقييمات في أمازون
+                {product.ratingBreakdown ? 'توزيع التقييمات في أمازون' : 'توزيع التقييمات مش متوفر'}
               </span>
               {selectedStar !== null && (
                 <button
@@ -280,11 +318,11 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                     <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-amber-400 rounded-full transition-transform duration-200 origin-right"
-                        style={{ width: `${row.pct}%` }}
+                        style={{ width: `${row.pct ?? 0}%` }}
                       />
                     </div>
                     <span className="w-9 text-left font-mono tabular-nums shrink-0">
-                      {row.pct}%
+                      {row.pct === null ? '—' : `${row.pct}%`}
                     </span>
                   </button>
                 );
@@ -318,7 +356,7 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            <span>ملخص الذكاء الاصطناعي والانطباع العام</span>
+            <span>ملخص كلام المشترين</span>
           </button>
         </div>
 
@@ -329,6 +367,14 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
               {exportFeedback}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => triggerDownload('scripts')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-500 rounded-lg hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>ملف السكريبت</span>
+          </button>
           <button
             type="button"
             onClick={() => triggerDownload('csv')}
@@ -472,17 +518,25 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                   {/* Unboxed Metadata Row */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                      {renderStars(review.rating)}
+                      {review.rating === null ? <span>النجوم مش مكتوبة</span> : renderStars(review.rating)}
+                      {review.reviewerName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-bold text-slate-200">{review.reviewerName}</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
-                      <span className="font-bold text-slate-200">
-                        {review.reviewerName}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        {review.reviewDate}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{review.country}</span>
+                      {review.reviewDate ? (
+                        <span className="font-mono tabular-nums">{review.reviewDate}</span>
+                      ) : (
+                        <span>التاريخ مش مكتوب</span>
+                      )}
+                      {review.country && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{review.country}</span>
+                        </>
+                      )}
                       {review.verifiedPurchase && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -507,21 +561,35 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 text-xs text-slate-400 tabular-nums">
-                      <ThumbsUp className="w-3.5 h-3.5 text-slate-500" />
-                      <span>
-                        <strong className="font-mono text-slate-200">{review.helpfulVotes}</strong> مفيدة
-                      </span>
-                    </div>
+                    {review.helpfulVotes !== null && (
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400 tabular-nums">
+                        <ThumbsUp className="w-3.5 h-3.5 text-slate-500" />
+                        <span>
+                          <strong className="font-mono text-slate-200">{review.helpfulVotes}</strong> مفيدة
+                        </span>
+                      </div>
+                    )}
                   </div>
 
-                  <h3 className="text-base font-bold text-white">
-                    {review.title}
-                  </h3>
+                  {review.title && (
+                    <h3 dir="auto" className="text-base font-bold text-white">
+                      {review.title}
+                    </h3>
+                  )}
 
-                  <p className="text-sm text-slate-300 leading-relaxed max-w-4xl">
+                  <p dir="auto" className="text-sm text-slate-300 leading-relaxed max-w-4xl whitespace-pre-line">
                     {review.body}
                   </p>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span>المصدر: {ORIGINS[review.origin]}</span>
+                    {review.textKind === 'excerpt' && <span>· جزء من الريفيو مش كله</span>}
+                    {review.sourceUrl && (
+                      <a href={review.sourceUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-slate-300">
+                        الريفيو على أمازون
+                      </a>
+                    )}
+                  </div>
 
                   {Array.isArray(review.mediaUrls) &&
                     review.mediaUrls.length > 0 && (
@@ -530,7 +598,7 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                           <ProductImage
                             key={`${review.reviewId}_img_${idx}`}
                             src={url}
-                            alt={`صورة مراجعة العميل: ${review.title}`}
+                            alt="صورة من ريفيو العميل"
                             className="w-16 h-16"
                           />
                         ))}
@@ -547,10 +615,10 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-6">
             <div>
               <h3 className="text-lg font-bold text-white">
-                تحليل الذكاء الاصطناعي لآراء المشترين والانطباع العام
+                اللي المشترين قالوه
               </h3>
               <p className="text-sm text-slate-400">
-                تم استخلاصه من إجمالي {reviews.length} مراجعة حقيقية محفوظة في قاعدة بيانات PostgreSQL
+                من {reviews.length} ريفيو محفوظ. كل نقطة معاها جملة منقولة بالنص.
               </p>
             </div>
             <button
@@ -582,7 +650,7 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                     مؤشر رضا المشترين
                   </span>
                   <div className="text-3xl font-extrabold text-white font-mono tabular-nums">
-                    {product.aiSummary.sentimentScore}
+                    {product.aiSummary.sentimentScore ?? '—'}
                     <span className="text-base font-normal text-slate-500">
                       /100
                     </span>
@@ -598,10 +666,6 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                   </span>
                   <p className="text-sm text-slate-300 leading-relaxed">
                     {product.aiSummary.executiveSummary}
-                  </p>
-                  <p className="text-xs text-slate-400 pt-1">
-                    <strong className="text-slate-200">موصى به لـ:</strong>{' '}
-                    {product.aiSummary.recommendedFor}
                   </p>
                 </div>
               </div>
@@ -620,6 +684,9 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                         {pro}
                       </li>
                     ))}
+                    {product.aiSummary.topPros.length === 0 && (
+                      <li className="text-slate-500">مفيش حاجة واضحة في الريفيوهات دي.</li>
+                    )}
                   </ul>
                 </div>
 
@@ -636,6 +703,9 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                         {con}
                       </li>
                     ))}
+                    {product.aiSummary.topCons.length === 0 && (
+                      <li className="text-slate-500">مفيش حاجة واضحة في الريفيوهات دي.</li>
+                    )}
                   </ul>
                 </div>
 
@@ -652,6 +722,9 @@ export const ReviewExplorer: React.FC<ReviewExplorerProps> = ({
                         {item}
                       </li>
                     ))}
+                    {product.aiSummary.commonComplaints.length === 0 && (
+                      <li className="text-slate-500">مفيش حاجة واضحة في الريفيوهات دي.</li>
+                    )}
                   </ul>
                 </div>
               </div>

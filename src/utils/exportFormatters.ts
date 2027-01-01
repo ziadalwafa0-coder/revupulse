@@ -1,28 +1,34 @@
 export interface ExportableReview {
   reviewId: string;
-  reviewerName: string;
-  rating: number;
-  title: string;
+  reviewerName: string | null;
+  rating: number | null;
+  title: string | null;
   body: string;
-  reviewDate: string;
-  verifiedPurchase: boolean;
-  helpfulVotes: number;
+  reviewDate: string | null;
+  verifiedPurchase: boolean | null;
+  helpfulVotes: number | null;
   variant: string | null;
   mediaUrls: string[];
-  vineVoice: boolean;
-  country: string;
+  vineVoice: boolean | null;
+  country: string | null;
+  sourceUrl: string | null;
+  textKind: string | null;
+  origin: string | null;
 }
 
 export interface ExportableProduct {
   asin: string;
   marketplace: string;
-  title: string;
-  brand: string;
-  price: string;
-  averageRating: string | number;
+  title: string | null;
+  brand: string | null;
+  price: string | null;
+  averageRating: string | number | null;
   totalReviews: number;
   canonicalUrl: string;
 }
+
+/** An empty cell means the source does not say. */
+const yesNo = (value: boolean | null) => (value === null ? '' : value ? 'Yes' : 'No');
 
 function escapeCsvCell(value: unknown): string {
   const str = value === null || value === undefined ? '' : String(value);
@@ -55,6 +61,9 @@ export function formatReviewsToCsv(
     'Vine Voice',
     'Media Count',
     'Media URLs',
+    'Text Kind',
+    'Origin',
+    'Source URL',
   ];
 
   const rows = reviewsList.map((r) =>
@@ -68,13 +77,16 @@ export function formatReviewsToCsv(
       r.body,
       r.reviewerName,
       r.reviewDate,
-      r.verifiedPurchase ? 'Yes' : 'No',
+      yesNo(r.verifiedPurchase),
       r.helpfulVotes,
       r.variant ?? '',
       r.country,
-      r.vineVoice ? 'Yes' : 'No',
+      yesNo(r.vineVoice),
       r.mediaUrls?.length ?? 0,
       (r.mediaUrls ?? []).join(' | '),
+      r.textKind,
+      r.origin,
+      r.sourceUrl,
     ]
       .map(escapeCsvCell)
       .join(',')
@@ -96,7 +108,7 @@ export function formatReviewsToJson(
         title: product.title,
         brand: product.brand,
         price: product.price,
-        averageRating: Number(product.averageRating),
+        averageRating: product.averageRating === null ? null : Number(product.averageRating),
         totalReviews: product.totalReviews,
         canonicalUrl: product.canonicalUrl,
       },
@@ -108,8 +120,8 @@ export function formatReviewsToJson(
   );
 }
 
-function escapeXml(str: string): string {
-  return str
+function escapeXml(str: string | null): string {
+  return (str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -139,7 +151,13 @@ export function formatReviewsToExcelXml(
     'Variant',
     'Country',
     'Media Count',
+    'Text Kind',
+    'Origin',
+    'Source URL',
   ];
+
+  const numberCell = (n: number | null) =>
+    n === null ? '<Cell/>' : `<Cell><Data ss:Type="Number">${Number(n)}</Data></Cell>`;
 
   const headerCells = headers
     .map((h) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
@@ -147,22 +165,25 @@ export function formatReviewsToExcelXml(
 
   const dataRows = reviewsList
     .map((r) => {
-      const safeTitle = /^[=+\-@]/.test(r.title) ? `'${r.title}` : r.title;
+      const safeTitle = r.title && /^[=+\-@]/.test(r.title) ? `'${r.title}` : r.title;
       const safeBody = /^[=+\-@]/.test(r.body) ? `'${r.body}` : r.body;
       return `<Row>
         <Cell><Data ss:Type="String">${escapeXml(product.asin)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(product.marketplace)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.reviewId)}</Data></Cell>
-        <Cell><Data ss:Type="Number">${Number(r.rating)}</Data></Cell>
+        ${numberCell(r.rating)}
         <Cell><Data ss:Type="String">${escapeXml(safeTitle)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(safeBody)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.reviewerName)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.reviewDate)}</Data></Cell>
-        <Cell><Data ss:Type="String">${r.verifiedPurchase ? 'Yes' : 'No'}</Data></Cell>
-        <Cell><Data ss:Type="Number">${Number(r.helpfulVotes)}</Data></Cell>
+        <Cell><Data ss:Type="String">${yesNo(r.verifiedPurchase)}</Data></Cell>
+        ${numberCell(r.helpfulVotes)}
         <Cell><Data ss:Type="String">${escapeXml(r.variant ?? '')}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.country)}</Data></Cell>
         <Cell><Data ss:Type="Number">${r.mediaUrls?.length ?? 0}</Data></Cell>
+        <Cell><Data ss:Type="String">${escapeXml(r.textKind)}</Data></Cell>
+        <Cell><Data ss:Type="String">${escapeXml(r.origin)}</Data></Cell>
+        <Cell><Data ss:Type="String">${escapeXml(r.sourceUrl)}</Data></Cell>
       </Row>`;
     })
     .join('\n');

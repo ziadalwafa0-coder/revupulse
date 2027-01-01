@@ -6,7 +6,6 @@ import {
   Loader2,
   LogIn,
   LogOut,
-  RotateCcw,
 } from 'lucide-react';
 import { auth, googleAuthProvider } from './lib/firebase.ts';
 import {
@@ -16,6 +15,7 @@ import {
   JobBundle,
   SubscriptionRecord,
 } from './types.ts';
+import { ImportReviews } from './components/ImportReviews.tsx';
 import { ReviewExplorer } from './components/ReviewExplorer.tsx';
 import {
   BillingAndApiView,
@@ -24,32 +24,9 @@ import {
 
 type ActiveSection = 'extractor' | 'explorer' | 'history' | 'billing';
 
-const SAMPLE_URLS = [
-  {
-    label: 'أمازون الأمريكي مباشر (/dp/B0FCSKZJ2J)',
-    product: 'طقم مفاتيح وسوكيت COYAGRIP 46 قطعة (1/4 بوصة)',
-    url: 'https://www.amazon.com/dp/B0FCSKZJ2J?th=1',
-  },
-  {
-    label: 'أمازون الأمريكي مباشر (/dp/B0DJ6ZW3SM)',
-    product: 'حقيبة مفاتيح سوكيت وسقاطة 46 قطعة احترافية',
-    url: 'https://www.amazon.com/dp/B0DJ6ZW3SM',
-  },
-  {
-    label: 'أمازون الأمريكي مباشر (/dp/B08KFT479X)',
-    product: 'منظم الكابلات المعدني أسفل المكتب COYACOOL',
-    url: 'https://www.amazon.com/dp/B08KFT479X',
-  },
-  {
-    label: 'رابط مختصر (amzn.to)',
-    product: 'فك الروابط المختصرة تلقائياً مع حماية SSRF',
-    url: 'https://amzn.to/3xyzWH1000XM5',
-  },
-];
-
 export default function App() {
   const [activeSection, setActiveSection] = useState<ActiveSection>('extractor');
-  const [urlInput, setUrlInput] = useState('https://www.amazon.com/dp/B0FCSKZJ2J?th=1');
+  const [urlInput, setUrlInput] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -63,6 +40,7 @@ export default function App() {
 
   // Active Job & Product Bundle
   const [activeJobBundle, setActiveJobBundle] = useState<JobBundle | null>(null);
+  const [liveReading, setLiveReading] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [liveJob, setLiveJob] = useState<ExtractionJobRecord | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -81,6 +59,7 @@ export default function App() {
         const data = await res.json();
         setSubscription(data.subscription || null);
         setCreditsRemaining(data.subscription?.creditsRemaining ?? 500);
+        setLiveReading(data.liveReading === true);
         setLedger(data.ledger || []);
         setRecentJobs(data.recentJobs || []);
         if (data.user?.apiKeyPrefix) {
@@ -189,7 +168,7 @@ export default function App() {
     setInputError(null);
 
     if (!trimmed) {
-      setInputError('يرجى لصق رابط منتج من أمازون لبدء سحب المراجعات.');
+      setInputError('الصق رابط المنتج على أمازون الأول.');
       return;
     }
 
@@ -244,6 +223,7 @@ export default function App() {
       const data: JobBundle = await res.json();
       setActiveJobBundle(data);
       setActiveSection('explorer');
+      fetchWorkspace();
     } catch (err) {
       console.error('Failed to open job:', err);
     }
@@ -263,7 +243,7 @@ export default function App() {
   return (
     <div dir="rtl" className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="flex items-center justify-between gap-8 px-6 md:px-10 py-4 bg-slate-900/95 backdrop-blur border-b border-slate-800 sticky top-0 z-30">
+      <header className="flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 gap-y-2 md:gap-8 px-4 md:px-10 py-3 md:py-4 bg-slate-900/95 backdrop-blur border-b border-slate-800 sticky top-0 z-30">
         {/* Zone 1: Single Text Element Wordmark */}
         <a
           href="#extractor"
@@ -279,7 +259,7 @@ export default function App() {
         {/* Zone 2: 4 Concise Single-Line Text Nav Links */}
         <nav
           aria-label="القائمة الرئيسية"
-          className="flex items-center gap-6 text-sm font-medium text-slate-400 overflow-x-auto"
+          className="order-last md:order-none w-full md:w-auto flex items-center gap-6 text-sm font-medium text-slate-400 overflow-x-auto"
         >
           <a
             href="#extractor"
@@ -357,7 +337,7 @@ export default function App() {
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 rounded-lg hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span>تسجيل الدخول بحساب Google</span>
+              <span>دخول بحساب Google</span>
             </button>
           )}
         </div>
@@ -367,11 +347,9 @@ export default function App() {
       <div className="bg-slate-900/60 border-b border-slate-800/80 px-6 md:px-10 py-2.5">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-400">
           <div className="flex items-center gap-2">
-            <span>سحب مباشر حقيقي من أمازون (Cheerio + Mobile SSR + VTT)</span>
+            <span>القراءة المباشرة من أمازون: {liveReading ? 'شغالة' : 'مقفولة'}</span>
             <span aria-hidden="true">·</span>
-            <span>ذاكرة ذكية PostgreSQL (24 ساعة)</span>
-            <span aria-hidden="true">·</span>
-            <span>يدعم 20 متجراً إقليمياً لأمازون</span>
+            <span>أي معلومة مش مكتوبة في الريفيو بتفضل فاضية</span>
           </div>
 
           <div className="flex items-center gap-3 tabular-nums">
@@ -401,20 +379,18 @@ export default function App() {
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-8 md:p-12 space-y-8">
               <div className="max-w-3xl space-y-3">
                 <p className="text-xs font-bold text-amber-400 tracking-wide">
-                  محرك سحب مراجعات أمازون الحقيقية بالرابط فقط (بدون أي تعقيد)
+                  ريفيوهات المشترين زي ما كتبوها
                 </p>
                 <h1
                   className="text-3xl md:text-4xl font-extrabold text-white tracking-tight leading-snug"
                   style={{ textWrap: 'balance' }}
                 >
-                  الصق أي رابط منتج من أمازون.. واسحب أكبر عدد ممكن من المراجعات الحقيقية في ثوانٍ.
+                  هات ريفيوهات منتجك، واكتب السكريبت من كلام الناس.
                 </h1>
                 <p className="text-base text-slate-300 leading-relaxed">
-                  بدون إدخال يدوي لرمز ASIN أو اختيار الدولة. يقوم النظام تلقائياً بتحليل الرابط، وفك الروابط المختصرة{' '}
-                  <code className="text-xs bg-slate-800 text-amber-300 border border-slate-700 px-1.5 py-0.5 rounded font-mono" dir="ltr">
-                    amzn.to
-                  </code>{' '}
-                  وسحب كافة المراجعات النصية ومراجعات الفيديو والطرازات المرتبطة وحفظها في قاعدة بيانات PostgreSQL.
+                  {liveReading
+                    ? 'الصق رابط المنتج، وهنقرا الريفيوهات المكتوبة في صفحته. لو أمازون رفض هنقولك.'
+                    : 'القراءة المباشرة مقفولة. الرابط هنا بيفتح الريفيوهات المحفوظة، وعشان تضيف جديد استخدم الاستيراد تحت.'}
                 </p>
               </div>
 
@@ -433,7 +409,7 @@ export default function App() {
                       setUrlInput(e.target.value);
                       if (inputError) setInputError(null);
                     }}
-                    placeholder="https://www.amazon.com/dp/B0FCSKZJ2J?th=1"
+                    placeholder="https://www.amazon.com/dp/..."
                     className="flex-1 px-5 py-4 text-base bg-slate-950 border border-slate-700 rounded-xl text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400 focus:bg-slate-950 transition-colors font-mono text-left"
                   />
                   <button
@@ -444,11 +420,11 @@ export default function App() {
                     {isExtracting ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
-                        <span>جاري سحب المراجعات الحقيقية...</span>
+                        <span>جاري القراءة...</span>
                       </>
                     ) : (
                       <>
-                        <span>سحب المراجعات الآن</span>
+                        <span>{liveReading ? 'اقرا الريفيوهات' : 'افتح المحفوظ'}</span>
                         <ArrowLeft className="w-4 h-4" />
                       </>
                     )}
@@ -477,13 +453,13 @@ export default function App() {
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex items-center gap-2 text-red-400 font-bold text-sm">
                           <AlertCircle className="w-4 h-4 shrink-0" />
-                          <span>فشلت عملية السحب رقم #{liveJob.id}</span>
+                          <span>العملية #{liveJob.id} ماكملتش</span>
                         </div>
                         <span className="text-xs font-bold text-emerald-400">
-                          +1 تم استرداد النقطة تلقائياً إلى رصيدك في السجل
+                          النقطة رجعت لرصيدك
                         </span>
                       </div>
-                      <p className="text-xs text-slate-300 font-mono" dir="ltr">
+                      <p className="text-sm text-slate-300" dir="auto">
                         {liveJob.errorMessage}
                       </p>
                     </div>
@@ -496,14 +472,14 @@ export default function App() {
                             {liveJob?.status === 'resolving'
                               ? `جاري تحليل رمز المنتج ${liveJob.resolvedAsin || ''} على متجر ${liveJob.resolvedMarketplace || 'أمازون'}...`
                               : liveJob?.status === 'fetching'
-                                ? `جاري السحب العميق لأكبر عدد من المراجعات عبر محرك (${liveJob.providerUsed})...`
-                                : 'جاري تهيئة عملية السحب في قاعدة بيانات PostgreSQL...'}
+                                ? 'جاري قراءة صفحة المنتج...'
+                                : 'بنبدأ...'}
                           </span>
                         </div>
                         <span className="font-mono tabular-nums font-bold text-amber-300">
                           {liveJob && liveJob.progressTotal > 0
-                            ? `تم سحب ${liveJob.progressCurrent} / ${liveJob.progressTotal} مراجعة حقيقية...`
-                            : 'جاري فحص الرابط الأساسي والطرازات المرتبطة...'}
+                            ? `${liveJob.progressCurrent} ريفيو`
+                            : ''}
                         </span>
                       </div>
 
@@ -529,64 +505,16 @@ export default function App() {
                   )}
                 </div>
               )}
-
-              {/* One-Click Sample Amazon URLs for Instant Testing */}
-              <div className="space-y-3 pt-2 border-t border-slate-800">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-400">
-                    روابط منتجات حقيقية من أمازون للتجربة الفورية بضغطة واحدة:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const badUrl = 'https://evil-domain.example.com/dp/B0FCSKZJ2J';
-                      setUrlInput(badUrl);
-                      startExtraction(badUrl, false);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-amber-400 underline underline-offset-4 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>تجربة استرداد الرصيد التلقائي عند فشل الرابط</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-slate-800 pt-2">
-                  {SAMPLE_URLS.map((item, idx) => (
-                    <button
-                      key={item.url}
-                      type="button"
-                      onClick={() => {
-                        setUrlInput(item.url);
-                        startExtraction(item.url, false);
-                      }}
-                      className={`text-right py-2.5 ${
-                        idx === 0 ? 'sm:pl-4' : 'sm:px-4'
-                      } hover:bg-slate-800/50 transition-colors group cursor-pointer`}
-                    >
-                      <div className="text-xs font-bold text-slate-100 group-hover:text-amber-400 transition-colors truncate">
-                        {item.product}
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-                        {item.label}
-                      </div>
-                      <div
-                        dir="ltr"
-                        className="text-[11px] font-mono text-slate-500 mt-1 truncate text-right"
-                      >
-                        {item.url}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
             </section>
+
+            <ImportReviews authToken={authToken} onImported={handleOpenHistoricalJob} />
 
             {/* Preview of Latest Extracted Product right below hero */}
             {activeJobBundle && activeJobBundle.product && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg font-bold text-white">
-                    أحدث منتج تم سحب مراجعاته الحقيقية ({activeJobBundle.reviews.length} مراجعة)
+                    آخر منتج ({activeJobBundle.reviews.length} ريفيو)
                   </h2>
                   <button
                     type="button"
@@ -604,6 +532,7 @@ export default function App() {
                   }}
                   onSummaryUpdated={handleAiSummaryUpdated}
                   authToken={authToken}
+                  liveReading={liveReading}
                 />
               </div>
             )}
@@ -622,6 +551,7 @@ export default function App() {
                 }}
                 onSummaryUpdated={handleAiSummaryUpdated}
                 authToken={authToken}
+                liveReading={liveReading}
               />
             ) : (
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-12 text-center space-y-4">
@@ -629,7 +559,7 @@ export default function App() {
                   لم يتم اختيار منتج حتى الآن
                 </p>
                 <p className="text-sm text-slate-400">
-                  الصق رابط أي منتج من أمازون في شاشة سحب المراجعات لتحميل كافة تقييماته.
+                  ضيف ريفيوهات منتج من الشاشة الأولى.
                 </p>
                 <button
                   type="button"
@@ -646,6 +576,7 @@ export default function App() {
         {activeSection === 'history' && (
           <ExtractionHistoryView
             jobs={recentJobs}
+            liveReading={liveReading}
             onSelectJob={handleOpenHistoricalJob}
             onForceRefreshUrl={(url) => {
               setUrlInput(url);
@@ -670,7 +601,7 @@ export default function App() {
       <footer className="border-t border-slate-800 bg-slate-900 px-6 md:px-10 py-6 mt-12">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <div>
-            RevuPulse (ريفو بالس) — منصة سحب وتحليل مراجعات أمازون بالرابط فقط · PostgreSQL + Drizzle ORM
+            RevuPulse (ريفو بالس) — ريفيوهات أمازون للسكريبتات
           </div>
           <div className="flex items-center gap-4">
             <button

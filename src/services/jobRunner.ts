@@ -1,5 +1,5 @@
 import { resolveAmazonUrl } from '../utils/amazonUrlResolver.ts';
-import { getReviewDataProvider } from './reviewProvider.ts';
+import { getReviewDataProvider, isLiveReadingOn } from './reviewProvider.ts';
 import {
   completeExtractionJob,
   failExtractionJobAndRefund,
@@ -37,7 +37,8 @@ export async function executeExtractionJob(options: RunJobOptions): Promise<void
       const cached = await findCachedProductWithinTtl(
         resolved.marketplace,
         resolved.asin,
-        24
+        // With live reading off there is nothing newer to fetch, so saved reviews stay valid.
+        isLiveReadingOn() ? 24 : Infinity
       );
       if (cached.isFresh && cached.product) {
         await updateJobFetchingProgress(
@@ -57,14 +58,10 @@ export async function executeExtractionJob(options: RunJobOptions): Promise<void
       }
     }
 
-    // Stage 3: Extract via active ReviewDataProvider (Mock or Rainforest API adapter)
+    // Stage 3: Read the product page, if the owner turned live reading on
     const provider = getReviewDataProvider();
-    const extractedPayload = await provider.extractProductReviews(
-      resolved,
-      async (current, total) => {
-        await updateJobFetchingProgress(jobId, current, total, provider.name);
-      }
-    );
+    await updateJobFetchingProgress(jobId, 0, 0, provider.name);
+    const extractedPayload = await provider.extractProductReviews(resolved);
 
     // Stage 4: Upsert product & deduplicated reviews into PostgreSQL
     const savedProduct = await upsertProductAndReviews(extractedPayload);
@@ -73,7 +70,8 @@ export async function executeExtractionJob(options: RunJobOptions): Promise<void
     await completeExtractionJob({
       jobId,
       productId: savedProduct.id,
-      totalReviews: extractedPayload.reviews.length,
+      totalReviews: savedProduct.totalReviews,
+      notes: extractedPayload.notes,
       cacheHit: false,
       providerUsed: provider.name,
     });

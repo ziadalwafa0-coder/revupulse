@@ -20,14 +20,24 @@ export interface RatingBreakdown {
   oneStar: number;
 }
 
+/** A topic Amazon itself attached to a review. */
+export interface ReviewTopic {
+  name: string;
+  polarity: 'POSITIVE' | 'NEGATIVE' | 'MIXED' | null;
+}
+
+/** Increase when rows saved by earlier code can no longer be trusted. */
+export const DATA_VERSION = 2;
+
 export interface AiReviewSummary {
-  sentimentScore: number;
-  sentimentLabel: 'Very Positive' | 'Mostly Positive' | 'Mixed' | 'Critical';
+  /** From stated star ratings only; null when no review states one. */
+  sentimentScore: number | null;
+  sentimentLabel: 'Very Positive' | 'Mostly Positive' | 'Mixed' | 'Critical' | null;
   executiveSummary: string;
   topPros: string[];
   topCons: string[];
   commonComplaints: string[];
-  recommendedFor: string;
+  recommendedFor: string | null;
   generatedAt: string;
 }
 
@@ -114,14 +124,15 @@ export const products = pgTable(
     marketplace: text('marketplace').notNull(), // e.g. 'amazon.com', 'amazon.co.uk', 'amazon.de'
     asin: text('asin').notNull(), // 10-character alphanumeric ASIN
     canonicalUrl: text('canonical_url').notNull(),
-    title: text('title').notNull(),
-    brand: text('brand').notNull(),
-    imageUrl: text('image_url').notNull(),
-    price: text('price').notNull(),
-    averageRating: numeric('average_rating', { precision: 3, scale: 2 }).notNull(),
+    title: text('title'),
+    brand: text('brand'),
+    imageUrl: text('image_url'),
+    price: text('price'),
+    averageRating: numeric('average_rating', { precision: 3, scale: 2 }),
     totalReviews: integer('total_reviews').default(0).notNull(),
-    ratingBreakdown: jsonb('rating_breakdown').$type<RatingBreakdown>().notNull(),
+    ratingBreakdown: jsonb('rating_breakdown').$type<RatingBreakdown>(),
     aiSummary: jsonb('ai_summary').$type<AiReviewSummary | null>(),
+    dataVersion: integer('data_version'), // null = saved by the old extractor, with invented values
     lastFetchedAt: timestamp('last_fetched_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
@@ -146,12 +157,13 @@ export const extractionJobs = pgTable(
     resolvedMarketplace: text('resolved_marketplace'),
     status: text('status').default('pending').notNull(), // 'pending' | 'resolving' | 'fetching' | 'completed' | 'failed'
     cacheHit: boolean('cache_hit').default(false).notNull(),
-    providerUsed: text('provider_used').default('mock').notNull(),
+    providerUsed: text('provider_used').default('pending').notNull(),
     creditsCharged: integer('credits_charged').default(1).notNull(),
     creditsRefunded: boolean('credits_refunded').default(false).notNull(),
     progressCurrent: integer('progress_current').default(0).notNull(),
     progressTotal: integer('progress_total').default(0).notNull(),
     errorMessage: text('error_message'),
+    notes: jsonb('notes').$type<string[]>().default([]).notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     completedAt: timestamp('completed_at'),
   },
@@ -170,17 +182,24 @@ export const reviews = pgTable(
       .references(() => products.id, { onDelete: 'cascade' })
       .notNull(),
     reviewId: text('review_id').notNull(),
-    reviewerName: text('reviewer_name').notNull(),
-    rating: integer('rating').notNull(), // 1 to 5
-    title: text('title').notNull(),
+    // Null always means "the source does not say".
+    reviewerName: text('reviewer_name'),
+    reviewerKey: text('reviewer_key'), // same key = same buyer, so one person is not counted as many
+    rating: integer('rating'), // 1 to 5
+    title: text('title'),
     body: text('body').notNull(),
-    reviewDate: text('review_date').notNull(), // YYYY-MM-DD
-    verifiedPurchase: boolean('verified_purchase').default(true).notNull(),
-    helpfulVotes: integer('helpful_votes').default(0).notNull(),
+    reviewDate: text('review_date'), // YYYY-MM-DD
+    verifiedPurchase: boolean('verified_purchase'),
+    helpfulVotes: integer('helpful_votes'),
     variant: text('variant'),
     mediaUrls: jsonb('media_urls').$type<string[]>().default([]).notNull(),
-    vineVoice: boolean('vine_voice').default(false).notNull(),
-    country: text('country').default('United States').notNull(),
+    vineVoice: boolean('vine_voice'),
+    country: text('country'),
+    reviewedAsin: text('reviewed_asin'),
+    sourceUrl: text('source_url'),
+    textKind: text('text_kind').$type<'full' | 'excerpt' | 'unknown'>(),
+    origin: text('origin').$type<'live' | 'html' | 'paste' | 'csv' | 'json'>(), // null = old extractor
+    topics: jsonb('topics').$type<ReviewTopic[]>().default([]).notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
