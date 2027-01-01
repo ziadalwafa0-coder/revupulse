@@ -1,3 +1,7 @@
+import type { AiReviewSummary, ReviewTopic } from './db/schema.ts';
+
+export type { AiReviewSummary };
+
 export interface RatingBreakdown {
   fiveStar: number;
   fourStar: number;
@@ -6,29 +10,18 @@ export interface RatingBreakdown {
   oneStar: number;
 }
 
-export interface AiReviewSummary {
-  sentimentScore: number;
-  sentimentLabel: 'Very Positive' | 'Mostly Positive' | 'Mixed' | 'Critical';
-  executiveSummary: string;
-  topPros: string[];
-  topCons: string[];
-  commonComplaints: string[];
-  recommendedFor: string;
-  generatedAt: string;
-}
-
 export interface ProductRecord {
   id: number;
   marketplace: string;
   asin: string;
   canonicalUrl: string;
-  title: string;
-  brand: string;
-  imageUrl: string;
-  price: string;
-  averageRating: string;
+  title: string | null;
+  brand: string | null;
+  imageUrl: string | null;
+  price: string | null;
+  averageRating: string | null;
   totalReviews: number;
-  ratingBreakdown: RatingBreakdown;
+  ratingBreakdown: RatingBreakdown | null;
   aiSummary: AiReviewSummary | null;
   lastFetchedAt: string;
 }
@@ -37,17 +30,26 @@ export interface ReviewRecord {
   id: number;
   productId: number;
   reviewId: string;
-  reviewerName: string;
-  rating: number;
-  title: string;
+  reviewerName: string | null;
+  reviewerKey: string | null;
+  createdAt: string;
+  rating: number | null;
+  title: string | null;
   body: string;
-  reviewDate: string;
-  verifiedPurchase: boolean;
-  helpfulVotes: number;
+  reviewDate: string | null;
+  verifiedPurchase: boolean | null;
+  helpfulVotes: number | null;
   variant: string | null;
   mediaUrls: string[];
-  vineVoice: boolean;
-  country: string;
+  vineVoice: boolean | null;
+  country: string | null;
+  reviewedAsin: string | null;
+  parentAsin: string | null;
+  sourceHash: string | null;
+  sourceUrl: string | null;
+  textKind: 'full' | 'excerpt' | 'unknown';
+  origin: 'live' | 'html' | 'paste' | 'csv' | 'json';
+  topics: ReviewTopic[];
 }
 
 export interface ExtractionJobRecord {
@@ -65,6 +67,7 @@ export interface ExtractionJobRecord {
   progressCurrent: number;
   progressTotal: number;
   errorMessage: string | null;
+  notes: string[];
   createdAt: string;
   completedAt: string | null;
   product?: ProductRecord | null;

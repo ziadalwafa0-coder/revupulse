@@ -1,8 +1,8 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
-import crypto from 'node:crypto';
+import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { getDb } from './index.ts';
 import {
   AiReviewSummary,
+  DATA_VERSION,
   creditLedger,
   extractionJobs,
   products,
@@ -10,8 +10,8 @@ import {
   subscriptions,
   users,
 } from './schema.ts';
-import { ExtractedProductPayload, LiveCheerioAmazonProvider } from '../services/reviewProvider.ts';
-import { resolveAmazonUrl } from '../utils/amazonUrlResolver.ts';
+import { buildDeterministicSummary } from '../services/aiSummaryService.ts';
+import type { ExtractedProductPayload, ExtractedReviewItem } from '../services/reviewTypes.ts';
 
 export const DEFAULT_DEMO_UID = 'demo-workspace-architect';
 export const DEFAULT_DEMO_EMAIL = 'architect@revupulse.io';
@@ -111,12 +111,12 @@ export async function findCachedProductWithinTtl(
     }
 
     const ageMs = Date.now() - new Date(existing.lastFetchedAt).getTime();
-    const isFresh = ageMs <= ttlHours * 60 * 60 * 1000;
+    const isFresh = existing.dataVersion === DATA_VERSION && ageMs <= ttlHours * 60 * 60 * 1000;
 
     const storedReviews = await db
       .select()
       .from(reviews)
-      .where(eq(reviews.productId, existing.id));
+      .where(and(eq(reviews.productId, existing.id), isNotNull(reviews.origin)));
 
     return {
       product: existing,
@@ -129,81 +129,139 @@ export async function findCachedProductWithinTtl(
   }
 }
 
+const sameText = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
+/** Only keys of the same kind can be compared: an account id says nothing about a shown name. */
+const differentBuyers = (a: string | null, b: string | null) =>
+  Boolean(a && b && a.split('-')[0] === b.split('-')[0] && a !== b);
+const isLocal = (reviewId: string) => reviewId.startsWith('local-');
+
 /**
- * Upserts a product and all extracted reviews with deduplication on `(productId, reviewId)`.
+ * Saves a product and its reviews. A fact the new source does not state never erases one an earlier source did,
+ * except for what the old extractor saved, which is replaced outright.
  */
 export async function upsertProductAndReviews(payload: ExtractedProductPayload) {
   try {
-    const db = getDb();
-    const now = new Date();
-
-    const [savedProduct] = await db
-      .insert(products)
-      .values({
-        marketplace: payload.marketplace,
-        asin: payload.asin,
-        canonicalUrl: payload.canonicalUrl,
-        title: payload.title,
-        brand: payload.brand,
-        imageUrl: payload.imageUrl,
-        price: payload.price,
-        averageRating: payload.averageRating,
-        totalReviews: payload.reviews.length,
-        ratingBreakdown: payload.ratingBreakdown,
-        aiSummary: payload.defaultAiSummary,
-        lastFetchedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [products.marketplace, products.asin],
-        set: {
-          canonicalUrl: payload.canonicalUrl,
-          title: payload.title,
-          brand: payload.brand,
-          imageUrl: payload.imageUrl,
-          price: payload.price,
-          averageRating: payload.averageRating,
-          totalReviews: payload.reviews.length,
-          ratingBreakdown: payload.ratingBreakdown,
-          lastFetchedAt: now,
-        },
-      })
-      .returning();
-
-    for (const rev of payload.reviews) {
+    return await getDb().transaction(async (db) => {
+      const key = and(eq(products.marketplace, payload.marketplace), eq(products.asin, payload.asin));
       await db
-        .insert(reviews)
-        .values({
-          productId: savedProduct.id,
-          reviewId: rev.reviewId,
-          reviewerName: rev.reviewerName,
-          rating: rev.rating,
-          title: rev.title,
-          body: rev.body,
-          reviewDate: rev.reviewDate,
-          verifiedPurchase: rev.verifiedPurchase,
-          helpfulVotes: rev.helpfulVotes,
-          variant: rev.variant,
-          mediaUrls: rev.mediaUrls,
-          vineVoice: rev.vineVoice,
-          country: rev.country,
-        })
-        .onConflictDoUpdate({
-          target: [reviews.productId, reviews.reviewId],
-          set: {
-            helpfulVotes: rev.helpfulVotes,
-            title: rev.title,
-            body: rev.body,
-            rating: rev.rating,
-          },
-        });
-    }
+        .insert(products)
+        .values({ marketplace: payload.marketplace, asin: payload.asin, canonicalUrl: payload.canonicalUrl })
+        .onConflictDoNothing({ target: [products.marketplace, products.asin] });
+      const [before] = await db.select().from(products).where(key).for('update');
+      const old = before.dataVersion === DATA_VERSION ? before : null;
 
-    return savedProduct;
+      const stored = await db.select().from(reviews).where(eq(reviews.productId, before.id));
+      for (const rev of payload.reviews) {
+        // The same review may first arrive as copied text, with no Amazon id, and later from a page that has one.
+        const match =
+          stored.find((s) => s.reviewId === rev.reviewId) ??
+          stored.find(
+            (s) =>
+              s.origin &&
+              isLocal(s.reviewId) !== isLocal(rev.reviewId) &&
+              rev.body.length >= 40 &&
+              sameText(s.body, rev.body) &&
+              !differentBuyers(s.reviewerKey, rev.reviewerKey) &&
+              (!s.reviewDate || !rev.reviewDate || s.reviewDate === rev.reviewDate)
+          );
+        if (!match) {
+          const [row] = await db.insert(reviews).values({ productId: before.id, ...rev }).returning();
+          stored.push(row);
+          continue;
+        }
+        const merged = match.origin ? mergeReview(match, rev) : rev;
+        const [row] = await db.update(reviews).set(merged).where(eq(reviews.id, match.id)).returning();
+        stored[stored.indexOf(match)] = row;
+      }
+
+      const trusted = stored.filter((r) => r.origin);
+      const title = payload.title ?? old?.title ?? null;
+      const [saved] = await db
+        .update(products)
+        .set({
+          canonicalUrl: payload.canonicalUrl,
+          title,
+          brand: payload.brand ?? old?.brand ?? null,
+          imageUrl: payload.imageUrl ?? old?.imageUrl ?? null,
+          price: payload.price ?? old?.price ?? null,
+          averageRating: payload.averageRating ?? old?.averageRating ?? null,
+          ratingBreakdown: payload.ratingBreakdown ?? old?.ratingBreakdown ?? null,
+          totalReviews: trusted.length,
+          aiSummary: buildDeterministicSummary(title ?? payload.asin, trusted),
+          dataVersion: DATA_VERSION,
+          lastFetchedAt: new Date(),
+        })
+        .where(eq(products.id, before.id))
+        .returning();
+      return saved;
+    });
   } catch (error) {
     console.error('Database query failed in upsertProductAndReviews:', error);
     throw new Error('Failed to save extracted product and reviews.', {
       cause: error,
     });
+  }
+}
+
+function mergeReview(old: typeof reviews.$inferSelect, next: ExtractedReviewItem) {
+  // The whole text beats a part of it; between two equals the newer one wins.
+  const keepText = old.textKind === 'full' && next.textKind !== 'full';
+  return {
+    reviewId: isLocal(next.reviewId) ? old.reviewId : next.reviewId,
+    reviewerName: next.reviewerName ?? old.reviewerName,
+    reviewerKey: next.reviewerKey ?? old.reviewerKey,
+    rating: next.rating ?? old.rating,
+    title: next.title ?? old.title,
+    body: keepText ? old.body : next.body,
+    textKind: keepText ? old.textKind : next.textKind,
+    origin: keepText ? old.origin : next.origin,
+    sourceHash: keepText ? old.sourceHash : next.sourceHash,
+    parentAsin: next.parentAsin ?? old.parentAsin,
+    reviewDate: next.reviewDate ?? old.reviewDate,
+    verifiedPurchase: next.verifiedPurchase ?? old.verifiedPurchase,
+    helpfulVotes: next.helpfulVotes ?? old.helpfulVotes,
+    variant: next.variant ?? old.variant,
+    mediaUrls: next.mediaUrls.length ? next.mediaUrls : old.mediaUrls,
+    vineVoice: next.vineVoice ?? old.vineVoice,
+    country: next.country ?? old.country,
+    reviewedAsin: next.reviewedAsin ?? old.reviewedAsin,
+    sourceUrl: next.sourceUrl ?? old.sourceUrl,
+    topics: next.topics.length ? next.topics : old.topics,
+  };
+}
+
+/** Records an import in the history. It reads nothing from Amazon, so it costs no credit. */
+export async function createImportJob(params: {
+  userId: number;
+  productId: number;
+  sourceUrl: string;
+  asin: string;
+  marketplace: string;
+  totalReviews: number;
+  notes: string[];
+}) {
+  try {
+    const [job] = await getDb()
+      .insert(extractionJobs)
+      .values({
+        userId: params.userId,
+        productId: params.productId,
+        sourceUrl: params.sourceUrl,
+        resolvedAsin: params.asin,
+        resolvedMarketplace: params.marketplace,
+        status: 'completed',
+        providerUsed: 'import',
+        creditsCharged: 0,
+        progressCurrent: params.totalReviews,
+        progressTotal: params.totalReviews,
+        notes: params.notes,
+        completedAt: new Date(),
+      })
+      .returning();
+    return job;
+  } catch (error) {
+    console.error('Database query failed in createImportJob:', error);
+    throw new Error('Failed to record the import.', { cause: error });
   }
 }
 
@@ -312,6 +370,7 @@ export async function completeExtractionJob(params: {
   totalReviews: number;
   cacheHit: boolean;
   providerUsed: string;
+  notes?: string[];
 }) {
   try {
     const db = getDb();
@@ -324,6 +383,7 @@ export async function completeExtractionJob(params: {
         providerUsed: params.providerUsed,
         progressCurrent: params.totalReviews,
         progressTotal: params.totalReviews,
+        notes: params.notes ?? [],
         completedAt: new Date(),
       })
       .where(eq(extractionJobs.id, params.jobId))
@@ -415,14 +475,18 @@ export async function getJobWithProductAndReviews(jobId: number) {
         .from(products)
         .where(eq(products.id, job.productId))
         .limit(1);
-      product = foundProduct ?? null;
+      // A product only the old extractor saved has invented numbers, so none of them are shown.
+      product =
+        foundProduct && foundProduct.dataVersion !== DATA_VERSION
+          ? { ...foundProduct, price: null, averageRating: null, ratingBreakdown: null, aiSummary: null, totalReviews: 0 }
+          : (foundProduct ?? null);
 
       if (product) {
         productReviews = await db
           .select()
           .from(reviews)
-          .where(eq(reviews.productId, product.id))
-          .orderBy(desc(reviews.helpfulVotes), desc(reviews.reviewDate));
+          .where(and(eq(reviews.productId, product.id), isNotNull(reviews.origin)))
+          .orderBy(sql`${reviews.helpfulVotes} desc nulls last`, sql`${reviews.reviewDate} desc nulls last`, reviews.id);
       }
     }
 
@@ -545,53 +609,5 @@ export async function updateSubscriptionPlanAndCredits(params: {
   } catch (error) {
     console.error('Database query failed in updateSubscriptionPlanAndCredits:', error);
     throw new Error('Failed to update subscription plan.', { cause: error });
-  }
-}
-
-/**
- * Seeds the workspace on first request so the user immediately sees realistic cached products,
- * completed extraction history, and a live review dataset ready to explore.
- */
-export async function ensureDemoWorkspaceSeeded(userId: number) {
-  try {
-    const db = getDb();
-    const existingJobs = await db
-      .select()
-      .from(extractionJobs)
-      .where(eq(extractionJobs.userId, userId))
-      .limit(1);
-
-    if (existingJobs.length > 0) {
-      return;
-    }
-
-    const liveProvider = new LiveCheerioAmazonProvider();
-    const seedUrls = [
-      'https://www.amazon.com/dp/B0FCSKZJ2J?th=1',
-    ];
-
-    for (const url of seedUrls) {
-      const resolved = await resolveAmazonUrl(url);
-      const payload = await liveProvider.extractProductReviews(resolved);
-      const savedProduct = await upsertProductAndReviews(payload);
-
-      await db.insert(extractionJobs).values({
-        userId,
-        productId: savedProduct.id,
-        sourceUrl: url,
-        resolvedAsin: resolved.asin,
-        resolvedMarketplace: resolved.marketplace,
-        status: 'completed',
-        cacheHit: false,
-        providerUsed: liveProvider.name,
-        creditsCharged: 1,
-        creditsRefunded: false,
-        progressCurrent: payload.reviews.length,
-        progressTotal: payload.reviews.length,
-        completedAt: new Date(),
-      });
-    }
-  } catch (error) {
-    console.error('Seed check warning:', error);
   }
 }

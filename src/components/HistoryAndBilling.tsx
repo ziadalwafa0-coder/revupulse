@@ -16,12 +16,14 @@ interface HistoryViewProps {
   jobs: ExtractionJobRecord[];
   onSelectJob: (jobId: number) => void;
   onForceRefreshUrl: (url: string) => void;
+  liveReading: boolean;
 }
 
 export const ExtractionHistoryView: React.FC<HistoryViewProps> = ({
   jobs,
   onSelectJob,
   onForceRefreshUrl,
+  liveReading,
 }) => {
   return (
     <section dir="rtl" className="space-y-6">
@@ -31,7 +33,7 @@ export const ExtractionHistoryView: React.FC<HistoryViewProps> = ({
             سجل عمليات السحب والذاكرة الذكية (PostgreSQL)
           </h2>
           <p className="text-sm text-slate-400">
-            جميع عمليات سحب المراجعات الحقيقية والمنتجات المخزنة في قاعدة البيانات
+            كل الريفيوهات اللي اتقرت أو اتضافت
           </p>
         </div>
       </div>
@@ -65,7 +67,7 @@ export const ExtractionHistoryView: React.FC<HistoryViewProps> = ({
                     </div>
                     <div className="text-xs text-slate-400 font-mono tabular-nums truncate">
                       {job.resolvedAsin ? `ASIN ${job.resolvedAsin}` : 'غير صالح'}{' '}
-                      · {job.cacheHit ? 'كاش 24 ساعة' : job.providerUsed}
+                      · {job.cacheHit ? 'محفوظ عندنا' : job.providerUsed === 'import' ? 'استيراد' : job.providerUsed}
                     </div>
                   </td>
                   <td className="py-3.5 px-4 font-mono text-xs text-slate-300 whitespace-nowrap">
@@ -115,15 +117,17 @@ export const ExtractionHistoryView: React.FC<HistoryViewProps> = ({
                           <ArrowUpLeft className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onForceRefreshUrl(job.sourceUrl)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
-                        title="إعادة السحب المباشر بتجاوز الكاش"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>تحديث</span>
-                      </button>
+                      {liveReading && (
+                        <button
+                          type="button"
+                          onClick={() => onForceRefreshUrl(job.sourceUrl)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+                          title="قراءة صفحة المنتج من جديد"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>تحديث</span>
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -154,7 +158,7 @@ export const BillingAndApiView: React.FC<BillingAndApiViewProps> = ({
   const [upgradingPlan, setUpgradingPlan] = useState<string | null>(null);
   const [billingNotice, setBillingNotice] = useState<string | null>(null);
   const [apiTestUrl, setApiTestUrl] = useState(
-    'https://www.amazon.com/dp/B0FCSKZJ2J?th=1'
+    ''
   );
   const [apiResponse, setApiResponse] = useState<string | null>(null);
   const [apiLoading, setApiLoading] = useState(false);
@@ -220,7 +224,7 @@ export const BillingAndApiView: React.FC<BillingAndApiViewProps> = ({
       price: '$19',
       credits: '100 عملية سحب / شهرياً',
       features: [
-        '100 عملية سحب عميق لمراجعات أمازون بالرابط فقط',
+        '100 عملية قراءة لريفيوهات أمازون',
         'تصدير مباشر بصيغ CSV و Excel (.xlsx) و JSON',
         'ذاكرة ذكية في PostgreSQL لمدة 24 ساعة',
         'استرداد تلقائي للنقاط عند فشل أي رابط',
@@ -233,7 +237,7 @@ export const BillingAndApiView: React.FC<BillingAndApiViewProps> = ({
       price: '$49',
       credits: '500 عملية سحب / شهرياً',
       features: [
-        '500 عملية سحب عميق للمراجعات والطرازات المرتبطة',
+        '500 عملية قراءة لريفيوهات المنتج نفسه',
         'تحليل الذكاء الاصطناعي Gemini AI للمميزات والعيوب',
         'إمكانية تجاوز الكاش وإعادة السحب الحي في أي وقت',
         'وصول كامل لواجهة المطورين (POST /api/v1/extract)',
@@ -246,7 +250,7 @@ export const BillingAndApiView: React.FC<BillingAndApiViewProps> = ({
       price: '$149',
       credits: '2,500 عملية سحب / شهرياً',
       features: [
-        '2,500 عملية سحب عميق لمراجعات أمازون',
+        '2,500 عملية قراءة لريفيوهات أمازون',
         'دعم كافة متاجر أمازون الإقليمية الـ 20 حول العالم',
         'تصدير دفعات كبيرة وربط Webhooks مخصص',
         'أولوية قصوى في سرعة السحب المتوازي',

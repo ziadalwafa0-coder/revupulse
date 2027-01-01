@@ -9,11 +9,12 @@ import {
 } from './src/middleware/auth.ts';
 import {
   createExtractionJobAndChargeCredit,
-  ensureDemoWorkspaceSeeded,
+  createImportJob,
   getJobWithProductAndReviews,
   getUserDashboardData,
   updateProductAiSummary,
   updateSubscriptionPlanAndCredits,
+  upsertProductAndReviews,
 } from './src/db/repository.ts';
 import { executeExtractionJob } from './src/services/jobRunner.ts';
 import {
@@ -22,7 +23,11 @@ import {
   formatReviewsToJson,
 } from './src/utils/exportFormatters.ts';
 import { generateAiReviewSummary } from './src/services/aiSummaryService.ts';
-import { resolveAmazonUrl } from './src/utils/amazonUrlResolver.ts';
+import { AmazonUrlResolutionError, resolveAmazonUrl } from './src/utils/amazonUrlResolver.ts';
+import { importReviews, MAX_IMPORT_BYTES } from './src/services/reviewImport.ts';
+import { isLiveReadingOn } from './src/services/reviewProvider.ts';
+import { ReviewSourceError } from './src/services/reviewTypes.ts';
+import { formatReviewsForScripts } from './src/services/scriptExport.ts';
 
 dotenv.config();
 
@@ -31,7 +36,44 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
+
+  // Saved pages and review files are bigger than every other request, so only this route accepts them.
+  app.post(
+    '/api/import',
+    express.json({ limit: MAX_IMPORT_BYTES * 2 }),
+    resolveWorkspaceUser,
+    async (req: AuthRequest, res) => {
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!text.trim()) {
+        return res.status(400).json({ error: 'الصق الريفيوهات أو اختار ملف الأول.', code: 'EMPTY_IMPORT' });
+      }
+      if (Buffer.byteLength(text) > MAX_IMPORT_BYTES) {
+        return res.status(413).json({ error: 'الملف أكبر من 12 ميجا.', code: 'TOO_LARGE' });
+      }
+      try {
+        const payload = importReviews(text, url ? await resolveAmazonUrl(url) : null);
+        const product = await upsertProductAndReviews(payload);
+        const job = await createImportJob({
+          userId: req.dbUser!.id,
+          productId: product.id,
+          sourceUrl: payload.canonicalUrl,
+          asin: payload.asin,
+          marketplace: payload.marketplace,
+          totalReviews: product.totalReviews,
+          notes: payload.notes,
+        });
+        res.status(201).json({ jobId: job.id, imported: payload.reviews.length, total: product.totalReviews, notes: payload.notes });
+      } catch (error: any) {
+        if (error instanceof ReviewSourceError || error instanceof AmazonUrlResolutionError) {
+          return res.status(422).json({ error: error.message, code: error.code });
+        }
+        console.error('Error in POST /api/import:', error);
+        res.status(500).json({ error: 'تعذر حفظ الريفيوهات.' });
+      }
+    }
+  );
 
   app.use(express.json({ limit: '1mb' }));
 
@@ -39,7 +81,6 @@ async function startServer() {
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     try {
       const dbUser = req.dbUser!;
-      await ensureDemoWorkspaceSeeded(dbUser.id);
       const dashboard = await getUserDashboardData(dbUser.id);
       res.json({
         user: dbUser,
@@ -55,7 +96,6 @@ async function startServer() {
   app.get('/api/workspace', resolveWorkspaceUser, async (req: AuthRequest, res) => {
     try {
       const dbUser = req.dbUser!;
-      await ensureDemoWorkspaceSeeded(dbUser.id);
       const dashboard = await getUserDashboardData(dbUser.id);
 
       // Load the latest completed job details so the user can inspect a product immediately if desired
@@ -73,6 +113,7 @@ async function startServer() {
         user: dbUser,
         ...dashboard,
         latestCompletedBundle,
+        liveReading: isLiveReadingOn(),
       });
     } catch (error: any) {
       console.error('Error in /api/workspace:', error);
@@ -201,14 +242,20 @@ async function startServer() {
         if (searchKeyword) {
           filtered = filtered.filter(
             (r) =>
-              r.title.toLowerCase().includes(searchKeyword) ||
+              r.title?.toLowerCase().includes(searchKeyword) ||
               r.body.toLowerCase().includes(searchKeyword) ||
-              r.reviewerName.toLowerCase().includes(searchKeyword) ||
+              r.reviewerName?.toLowerCase().includes(searchKeyword) ||
               (r.variant && r.variant.toLowerCase().includes(searchKeyword))
           );
         }
 
         const fileBase = `amazon-reviews-${bundle.product.asin}-${bundle.product.marketplace}`;
+
+        if (format === 'scripts') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="script-reviews-${bundle.product.asin}.json"`);
+          return res.send(formatReviewsForScripts(bundle.product, filtered));
+        }
 
         if (format === 'json') {
           const payload = formatReviewsToJson(bundle.product, filtered);
@@ -268,7 +315,7 @@ async function startServer() {
         }
 
         const { summary, source } = await generateAiReviewSummary(
-          bundle.product.title,
+          bundle.product.title ?? bundle.product.asin,
           bundle.reviews
         );
 
@@ -363,10 +410,12 @@ async function startServer() {
         });
 
         const completedBundle = await getJobWithProductAndReviews(job.id);
-        res.json({
+        const failed = completedBundle?.job.status !== 'completed';
+        res.status(failed ? 502 : 200).json({
           apiVersion: 'v1',
           jobId: job.id,
           status: completedBundle?.job.status,
+          error: completedBundle?.job.errorMessage ?? undefined,
           cacheHit: completedBundle?.job.cacheHit,
           resolved,
           product: completedBundle?.product,

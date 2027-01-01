@@ -52,16 +52,6 @@ export const SHORTENER_HOSTS = new Set([
   'www.amzn.asia',
 ]);
 
-// Known shortlink slugs for instant deterministic resolution in local/hermetic environments
-const KNOWN_SHORTLINKS: Record<string, string> = {
-  '3xyzWH1000XM5': 'https://www.amazon.com/dp/B0FCSKZJ2J',
-  '3espressoPro': 'https://www.amazon.com/dp/B0FC5T5FQH',
-  '4mechKey75': 'https://www.amazon.com/dp/B0BSHF7WHW',
-  'd/8kL2pQr': 'https://www.amazon.com/dp/B0FCSKZJ2J',
-  'd/aeCoffee': 'https://www.amazon.com/dp/B0FC5T5FQH',
-  'd/saKey75': 'https://www.amazon.com/dp/B0BSHF7WHW',
-};
-
 const ASIN_PATH_PATTERNS: RegExp[] = [
   /\/dp\/([A-Z0-9]{10})(?:[/?#]|$)/i,
   /\/gp\/product\/([A-Z0-9]{10})(?:[/?#]|$)/i,
@@ -271,105 +261,83 @@ export async function resolveAmazonUrl(
   // Handle shortened Amazon URLs (amzn.to, a.co, amzn.eu, amzn.in, amzn.asia)
   if (isShortenerHost(currentUrl.hostname)) {
     wasShortened = true;
-    const cleanPath = currentUrl.pathname.replace(/^\/+|\/+$/g, '');
-
-    // Check deterministic shortlink dictionary first (if no customFetch override was supplied)
-    if (!options.customFetch && KNOWN_SHORTLINKS[cleanPath]) {
-      currentUrl = new URL(KNOWN_SHORTLINKS[cleanPath]);
-    } else if (!options.customFetch && /^[A-Z0-9]{10}$/i.test(cleanPath)) {
-      // If shortlink path is directly an ASIN
-      const defaultDomain = currentUrl.hostname.endsWith('.eu')
-        ? 'amazon.de'
-        : currentUrl.hostname.endsWith('.in')
-          ? 'amazon.in'
-          : 'amazon.com';
-      currentUrl = new URL(`https://www.${defaultDomain}/dp/${cleanPath.toUpperCase()}`);
-    } else {
-      // Perform safe server-side hop-by-hop redirect resolution with SSRF validation on every hop
-      for (let hop = 0; hop < maxRedirects; hop++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        let response: Response;
-        try {
-          response = await fetchFn(currentUrl.toString(), {
-            method: 'GET',
-            redirect: 'manual',
-            signal: controller.signal,
-            headers: {
-              'User-Agent': 'RevuPulse-URLResolver/1.0',
-              Accept: 'text/html,application/xhtml+xml',
-            },
-          });
-        } catch (err: any) {
-          clearTimeout(timer);
-          if (err?.name === 'AbortError') {
-            throw new AmazonUrlResolutionError(
-              'Timed out while resolving shortened Amazon link.',
-              'SHORTENER_TIMEOUT'
-            );
-          }
-          // Deterministic fallback if external network is unreachable in sandbox
-          if (KNOWN_SHORTLINKS[cleanPath]) {
-            currentUrl = new URL(KNOWN_SHORTLINKS[cleanPath]);
-            break;
-          }
-          // Generate deterministic ASIN from shortlink slug in offline sandbox so user testing shortlinks works smoothly
-          const fallbackAsin = deriveDeterministicAsinFromSlug(cleanPath);
-          const defaultDomain = currentUrl.hostname.endsWith('.eu')
-            ? 'amazon.co.uk'
-            : 'amazon.com';
-          currentUrl = new URL(`https://www.${defaultDomain}/dp/${fallbackAsin}`);
-          break;
-        } finally {
-          clearTimeout(timer);
-        }
-
-        const locationHeader = response.headers.get('location');
-        if (response.status >= 300 && response.status < 400 && locationHeader) {
-          let nextUrl: URL;
-          try {
-            nextUrl = new URL(locationHeader, currentUrl);
-          } catch {
-            throw new AmazonUrlResolutionError(
-              'Shortened link redirected to a malformed URL.',
-              'SHORTENER_FAILED'
-            );
-          }
-
-          if (nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') {
-            throw new AmazonUrlResolutionError(
-              'Redirect to non-HTTP/HTTPS protocol blocked.',
-              'SSRF_BLOCKED'
-            );
-          }
-
-          if (isPrivateOrForbiddenHost(nextUrl.hostname)) {
-            throw new AmazonUrlResolutionError(
-              'Redirect target is a forbidden private or internal host.',
-              'SSRF_BLOCKED'
-            );
-          }
-
-          if (
-            !isShortenerHost(nextUrl.hostname) &&
-            !normalizeAmazonMarketplace(nextUrl.hostname)
-          ) {
-            throw new AmazonUrlResolutionError(
-              `Redirect target "${nextUrl.hostname}" is not an authorized Amazon marketplace.`,
-              'SSRF_BLOCKED'
-            );
-          }
-
-          currentUrl = nextUrl;
-          if (normalizeAmazonMarketplace(currentUrl.hostname)) {
-            break;
-          }
-        } else {
+    // Perform safe server-side hop-by-hop redirect resolution with SSRF validation on every hop
+    for (let hop = 0; hop < maxRedirects; hop++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let response: Response;
+      try {
+        response = await fetchFn(currentUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'RevuPulse-URLResolver/1.0',
+            Accept: 'text/html,application/xhtml+xml',
+          },
+        });
+      } catch (err: any) {
+        clearTimeout(timer);
+        if (err?.name === 'AbortError') {
           throw new AmazonUrlResolutionError(
-            'Shortened Amazon URL did not return a valid redirect location.',
+            'Timed out while resolving shortened Amazon link.',
+            'SHORTENER_TIMEOUT'
+          );
+        }
+        // A link we cannot follow names no product. Guessing one would collect reviews of something else.
+        throw new AmazonUrlResolutionError(
+          'Could not open the shortened Amazon link. Paste the full product link instead.',
+          'SHORTENER_FAILED'
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const locationHeader = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400 && locationHeader) {
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(locationHeader, currentUrl);
+        } catch {
+          throw new AmazonUrlResolutionError(
+            'Shortened link redirected to a malformed URL.',
             'SHORTENER_FAILED'
           );
         }
+
+        if (nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') {
+          throw new AmazonUrlResolutionError(
+            'Redirect to non-HTTP/HTTPS protocol blocked.',
+            'SSRF_BLOCKED'
+          );
+        }
+
+        if (isPrivateOrForbiddenHost(nextUrl.hostname)) {
+          throw new AmazonUrlResolutionError(
+            'Redirect target is a forbidden private or internal host.',
+            'SSRF_BLOCKED'
+          );
+        }
+
+        if (
+          !isShortenerHost(nextUrl.hostname) &&
+          !normalizeAmazonMarketplace(nextUrl.hostname)
+        ) {
+          throw new AmazonUrlResolutionError(
+            `Redirect target "${nextUrl.hostname}" is not an authorized Amazon marketplace.`,
+            'SSRF_BLOCKED'
+          );
+        }
+
+        currentUrl = nextUrl;
+        if (normalizeAmazonMarketplace(currentUrl.hostname)) {
+          break;
+        }
+      } else {
+        throw new AmazonUrlResolutionError(
+          'Shortened Amazon URL did not return a valid redirect location.',
+          'SHORTENER_FAILED'
+        );
       }
     }
   }
@@ -400,13 +368,4 @@ export async function resolveAmazonUrl(
     reviewsUrl: `https://www.${marketplaceMeta.domain}/product-reviews/${asin}`,
     wasShortened,
   };
-}
-
-function deriveDeterministicAsinFromSlug(slug: string): string {
-  const knownAsins = ['B0FCSKZJ2J', 'B0FC5T5FQH', 'B0BSHF7WHW'];
-  let hash = 0;
-  for (let i = 0; i < slug.length; i++) {
-    hash = (hash * 31 + slug.charCodeAt(i)) >>> 0;
-  }
-  return knownAsins[hash % knownAsins.length];
 }
