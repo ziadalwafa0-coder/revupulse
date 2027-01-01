@@ -25,6 +25,10 @@ export interface ExtractedReviewItem {
   country: string | null;
   /** The ASIN the source ties this review to; null when it only appears on the product's page. */
   reviewedAsin: string | null;
+  /** The listing that groups this variant with its other sizes and colours, when the source names it. */
+  parentAsin: string | null;
+  /** SHA-256 of the exact text or file this came from, so a quote can be traced to it. Null for live reading. */
+  sourceHash: string | null;
   sourceUrl: string | null;
   textKind: ReviewTextKind;
   origin: ReviewOrigin;

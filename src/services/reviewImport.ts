@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import { productOfSavedPage, readProductPage } from './amazonPage.ts';
 import {
   cleanText,
+  exactText,
   isReviewId,
   localReviewId,
   readCount,
@@ -49,7 +51,9 @@ const ATTRIBUTE = /^(?:Size|Colou?r|Style|Pattern(?: Name)?|Flavou?r(?: Name)?|I
 /** Each review is anchored on its "Reviewed in ... on ..." line. Text without one is not accepted as a review. */
 export function parsePastedReviews(text: string, target: ReviewTarget): ExtractedProductPayload {
   const payload = empty(target);
-  const lines = text.replace(/[\u200e\u200f]/g, '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const written = text.replace(/[\u200e\u200f]/g, '').split(/\r?\n/).filter((l) => l.trim());
+  // Headers are matched on tidy lines; the body is taken from the lines as they were written.
+  const lines = written.map((l) => l.replace(/\s+/g, ' ').trim());
   const anchors = lines.flatMap((line, i) => (readDateLine(line) ? [i] : []));
 
   /** Where the header above an anchor starts: buyer name, then stars and title, then the date line. */
@@ -94,9 +98,9 @@ export function parsePastedReviews(text: string, target: ReviewTarget): Extracte
         for (i++; i < limit && helpful === null; i++) helpful = readHelpful(lines[i]);
         break;
       }
-      body.push(lines[i]);
+      body.push(written[i]);
     }
-    const clean = cleanText(body.join('\n'));
+    const clean = exactText(body.join('\n'));
     if (!clean) {
       withoutText++;
       return;
@@ -117,6 +121,8 @@ export function parsePastedReviews(text: string, target: ReviewTarget): Extracte
       vineVoice: vine,
       country,
       reviewedAsin: null,
+      parentAsin: null,
+      sourceHash: null,
       sourceUrl: null,
       textKind: cut ? 'excerpt' : 'full',
       origin: 'paste',
@@ -167,6 +173,7 @@ const ALIASES = {
   title: ['title', 'reviewtitle', 'reviewheadline', 'headline', 'summary', 'العنوان'],
   rating: ['rating', 'starrating', 'stars', 'overall', 'reviewrating', 'reviewstarrating', 'التقييم'],
   asin: ['asin', 'productid', 'productasin', 'reviewedasin', 'variantasin'],
+  parentAsin: ['parentasin'],
   id: ['reviewid', 'id'],
   buyer: ['customerid', 'userid', 'reviewerid'],
   name: ['reviewername', 'reviewer', 'author'],
@@ -211,27 +218,34 @@ export function parseRecords(
 ): ExtractedProductPayload {
   const payload = empty(target);
   let otherProduct = 0;
+  const variants = new Map<string, number>();
   let noAsin = 0;
   let noText = 0;
   for (const row of rows) {
     if (!row || typeof row !== 'object') { noText++; continue; }
     const pick = readRecord(row);
-    const body = cleanText(unguard(pick('body')));
+    const body = exactText(unguard(pick('body')));
     const asin = String(pick('asin') ?? '').trim().toUpperCase();
-    if (asin && asin !== target.asin) { otherProduct++; continue; }
+    const parent = String(pick('parentAsin') ?? '').trim().toUpperCase() || null;
+    if (asin && asin !== target.asin) {
+      if (parent === target.asin) variants.set(asin, (variants.get(asin) ?? 0) + 1);
+      else otherProduct++;
+      continue;
+    }
     if (!body) { noText++; continue; }
     if (!asin) noAsin++;
     const title = cleanText(unguard(pick('title')), 300);
     const date = readDate(pick('date'));
     const rating = readRating(pick('rating'));
+    const buyer = reviewerKey('buyer', pick('buyer')) ?? reviewerKey('name', pick('name'));
     const id = pick('id');
     const link = pick('sourceUrl');
     const kind = pick('textKind');
     payload.title ??= cleanText(pick('productTitle'), 500);
     payload.reviews.push({
-      reviewId: isReviewId(id) ? id : localReviewId([target.asin, body, title, date, rating]),
+      reviewId: isReviewId(id) ? id : localReviewId([target.asin, body, title, date, rating, buyer]),
       reviewerName: null,
-      reviewerKey: reviewerKey('buyer', pick('buyer')) ?? reviewerKey('name', pick('name')),
+      reviewerKey: buyer,
       rating,
       title,
       body,
@@ -243,11 +257,17 @@ export function parseRecords(
       vineVoice: readFlag(pick('vine')),
       country: cleanText(pick('country'), 80),
       reviewedAsin: asin || null,
+      parentAsin: parent,
+      sourceHash: null,
       sourceUrl: isHttps(link) ? link : isReviewId(id) ? reviewUrl(target.marketplace, id) : null,
       textKind: (['full', 'excerpt'] as unknown[]).includes(kind) ? (kind as ReviewTextKind) : 'unknown',
       origin,
       topics: [],
     });
+  }
+  if (variants.size) {
+    const top = [...variants].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([a, n]) => `${a} (${n})`).join('، ');
+    payload.notes.push(`الرابط ده للمنتج الرئيسي، وفيه ريفيوهات على ${variants.size} مقاس أو لون منه. استورد كل واحد برابطه: ${top}.`);
   }
   if (otherProduct) payload.notes.push(`استبعدنا ${otherProduct} صف لمنتجات تانية.`);
   if (noText) payload.notes.push(`${noText} صف من غير نص ريفيو، فمتحسبوش.`);
@@ -269,6 +289,7 @@ export function importReviews(text: string, target: ReviewTarget | null): Extrac
     return target;
   };
   let payload: ExtractedProductPayload;
+  let broken = 0;
 
   if (/^<|^MIME-Version:|^From: <Saved by/i.test(input)) {
     if (!input.startsWith('<')) throw new ReviewSourceError('UNREADABLE', 'احفظ الصفحة HTML، صيغة MHTML مش مدعومة.');
@@ -278,7 +299,9 @@ export function importReviews(text: string, target: ReviewTarget | null): Extrac
     }
     payload = readProductPage(input, own ?? needTarget(), 'html');
   } else if (/^[[{]/.test(input)) {
-    payload = parseRecords(readJson(input), needTarget(), 'json');
+    const file = readJson(input);
+    broken = file.broken;
+    payload = parseRecords(file.rows, needTarget(), 'json');
   } else {
     const firstLine = input.slice(0, input.search(/\r?\n|$/));
     const headers = new Set(firstLine.split(/[,;\t]/).map((h) => h.replace(/["\s_\-.]/g, '').toLowerCase()));
@@ -290,6 +313,10 @@ export function importReviews(text: string, target: ReviewTarget | null): Extrac
       payload = parsePastedReviews(input, needTarget());
     }
   }
+
+  if (broken) payload.notes.push(`${broken} سطر في الملف مش سليم، فاتخطيناه.`);
+  const sourceHash = crypto.createHash('sha256').update(text).digest('hex');
+  for (const r of payload.reviews) r.sourceHash = sourceHash;
 
   const seen = new Set<string>();
   const total = payload.reviews.length;
@@ -304,20 +331,28 @@ export function importReviews(text: string, target: ReviewTarget | null): Extrac
   return payload;
 }
 
-function readJson(input: string): Record<string, unknown>[] {
+function readJson(input: string): { rows: Record<string, unknown>[]; broken: number } {
   let data: unknown;
   try {
     data = JSON.parse(input);
   } catch {
-    try {
-      return input.split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
-    } catch {
-      throw new ReviewSourceError('UNREADABLE', 'ملف JSON مش سليم.');
+    // One review per line. A line cut short loses that review only.
+    const rows: Record<string, unknown>[] = [];
+    let broken = 0;
+    for (const line of input.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        rows.push(JSON.parse(line));
+      } catch {
+        broken++;
+      }
     }
+    if (!rows.some((r) => r && typeof r === 'object')) throw new ReviewSourceError('UNREADABLE', 'ملف JSON مش سليم.');
+    return { rows, broken };
   }
-  if (Array.isArray(data)) return data as Record<string, unknown>[];
+  if (Array.isArray(data)) return { rows: data as Record<string, unknown>[], broken: 0 };
   const rows = (data as { reviews?: unknown }).reviews;
-  if (!Array.isArray(rows)) return [data as Record<string, unknown>];
+  if (!Array.isArray(rows)) return { rows: [data as Record<string, unknown>], broken: 0 };
   if (has(data, 'exportedAt', 'product') && !has(rows[0], 'textKind')) throw OLD_EXPORT;
-  return rows;
+  return { rows, broken: 0 };
 }

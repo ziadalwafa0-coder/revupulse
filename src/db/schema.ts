@@ -196,6 +196,8 @@ export const reviews = pgTable(
     vineVoice: boolean('vine_voice'),
     country: text('country'),
     reviewedAsin: text('reviewed_asin'),
+    parentAsin: text('parent_asin'),
+    sourceHash: text('source_hash'),
     sourceUrl: text('source_url'),
     textKind: text('text_kind').$type<'full' | 'excerpt' | 'unknown'>(),
     origin: text('origin').$type<'live' | 'html' | 'paste' | 'csv' | 'json'>(), // null = old extractor

@@ -89,7 +89,12 @@ export function readHelpful(raw: string): number | null {
   return m ? readCount(m[1]) : null;
 }
 
-export const cleanText = (raw: unknown, max = 8000): string | null => {
+/** The buyer's words with their own spacing. Only the page's line-break tags are turned back into line breaks. */
+export const exactText = (raw: unknown): string | null =>
+  typeof raw === 'string' ? raw.replace(/<br\s*\/?>/gi, '\n').replace(/\r\n/g, '\n').trim() || null : null;
+
+/** For short labels, and for page HTML, where runs of spaces are layout and not the buyer's. */
+export const cleanText = (raw: unknown, max = Infinity): string | null => {
   if (typeof raw !== 'string') return null;
   const text = raw
     .replace(/<br\s*\/?>/gi, '\n')

@@ -22,6 +22,8 @@ ALTER TABLE reviews ALTER COLUMN country DROP NOT NULL;
 ALTER TABLE reviews ALTER COLUMN country DROP DEFAULT;
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS reviewer_key text;
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS reviewed_asin text;
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS parent_asin text;
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS source_hash text;
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS source_url text;
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS text_kind text;
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS origin text;

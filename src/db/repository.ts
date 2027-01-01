@@ -130,6 +130,9 @@ export async function findCachedProductWithinTtl(
 }
 
 const sameText = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
+/** Only keys of the same kind can be compared: an account id says nothing about a shown name. */
+const differentBuyers = (a: string | null, b: string | null) =>
+  Boolean(a && b && a.split('-')[0] === b.split('-')[0] && a !== b);
 const isLocal = (reviewId: string) => reviewId.startsWith('local-');
 
 /**
@@ -158,6 +161,7 @@ export async function upsertProductAndReviews(payload: ExtractedProductPayload) 
               isLocal(s.reviewId) !== isLocal(rev.reviewId) &&
               rev.body.length >= 40 &&
               sameText(s.body, rev.body) &&
+              !differentBuyers(s.reviewerKey, rev.reviewerKey) &&
               (!s.reviewDate || !rev.reviewDate || s.reviewDate === rev.reviewDate)
           );
         if (!match) {
@@ -211,6 +215,8 @@ function mergeReview(old: typeof reviews.$inferSelect, next: ExtractedReviewItem
     body: keepText ? old.body : next.body,
     textKind: keepText ? old.textKind : next.textKind,
     origin: keepText ? old.origin : next.origin,
+    sourceHash: keepText ? old.sourceHash : next.sourceHash,
+    parentAsin: next.parentAsin ?? old.parentAsin,
     reviewDate: next.reviewDate ?? old.reviewDate,
     verifiedPurchase: next.verifiedPurchase ?? old.verifiedPurchase,
     helpfulVotes: next.helpfulVotes ?? old.helpfulVotes,

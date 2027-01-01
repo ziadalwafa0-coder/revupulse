@@ -228,5 +228,35 @@ test('the script file says what is missing before a quote', () => {
   const [row] = JSON.parse(formatReviewsForScripts({ ...target, title: null }, [{ ...r, createdAt: '2027-01-01' }]));
   assert.equal(row.asin, ASIN);
   assert.ok(!('rating' in row) && !('reviewerName' in row));
-  assert.deepEqual(row.quoteGaps, ['buyer_not_identified', 'variant_not_stated']);
+  assert.deepEqual(row.quoteGaps, ['no_permission_to_quote', 'buyer_not_identified', 'variant_not_stated']);
+});
+
+test('two buyers with the same words on the same day stay two reviews; the same row twice is one', () => {
+  const row = (user_id: string) => JSON.stringify({ asin: ASIN, user_id, text: 'Works great', rating: 5, timestamp: 1700000000000 });
+  const p = importReviews([row('a'), row('b'), row('a')].join('\n'), target);
+  assert.equal(p.reviews.length, 2);
+  assert.match(p.notes.join(), /مكرر/);
+});
+
+test('a cut-off JSONL line costs only itself, and is reported', () => {
+  const p = importReviews(`{"asin":"${ASIN}","text":"One"}\n{"asin":"${ASIN}","text":"Tw\n{"asin":"${ASIN}","text":"Three"}`, target);
+  assert.deepEqual(p.reviews.map((r) => r.body), ['One', 'Three']);
+  assert.match(p.notes[0], /^1 سطر/);
+  assert.throws(() => importReviews('{"broken', target), code('UNREADABLE'));
+});
+
+test('reviews of a size or colour are pointed to from the main product, never merged into it', () => {
+  const rows = [{ asin: 'B0TESTBBBB', parent_asin: ASIN, text: 'small one' }, { asin: ASIN, parent_asin: ASIN, text: 'main' }];
+  const p = importReviews(JSON.stringify(rows), target);
+  assert.deepEqual(p.reviews.map((r) => [r.body, r.parentAsin]), [['main', ASIN]]);
+  assert.match(p.notes.join(), /B0TESTBBBB \(1\)/);
+  assert.throws(() => importReviews(JSON.stringify(rows.slice(0, 1)), target), /B0TESTBBBB/);
+});
+
+test('the text keeps the spacing it was written with, and names the file it came from', () => {
+  const p = importReviews(JSON.stringify([{ asin: ASIN, text: 'so  good...   really<br />  yes' }]), target);
+  assert.equal(p.reviews[0].body, 'so  good...   really\n  yes');
+  assert.match(p.reviews[0].sourceHash!, /^[0-9a-f]{64}$/);
+  const pasted = importReviews('Sample\n5.0 out of 5 stars Ok\nReviewed in Canada on March 7, 2026\nso  good', target);
+  assert.equal(pasted.reviews[0].body, 'so  good');
 });

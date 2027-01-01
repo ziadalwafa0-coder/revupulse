@@ -44,6 +44,8 @@ export interface ReviewRecord {
   vineVoice: boolean | null;
   country: string | null;
   reviewedAsin: string | null;
+  parentAsin: string | null;
+  sourceHash: string | null;
   sourceUrl: string | null;
   textKind: 'full' | 'excerpt' | 'unknown';
   origin: 'live' | 'html' | 'paste' | 'csv' | 'json';

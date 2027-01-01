@@ -22,14 +22,15 @@ npm run reviews -- reviews.txt --url https://www.amazon.com/dp/ASIN --out script
 
 ## ملف السكريبت
 
-قايمة، كل ريفيو فيها ومعاه `asin` و`reviewId` و`sourceUrl` و`reviewerKey` (نفس المفتاح = نفس المشتري) و`textKind` و`origin` و`savedAt`.
+قايمة، كل ريفيو فيها ومعاه `asin` و`reviewId` و`sourceUrl` و`parentAsin` و`reviewerKey` و`sourceHash` (بصمة الملف اللي جه منه) و`textKind` و`origin` و`savedAt`.
 
 `quoteGaps` بيقول إيه الناقص قبل ما نقتبس الريفيو في إعلان:
 
 | القيمة | معناها |
 |---|---|
+| `no_permission_to_quote` | مفيش إذن باستخدام كلام المشتري بالنص في إعلان. موجودة دايمًا، لأن مفيش مصدر بيدينا الإذن ده. نستخدم الريفيو نعرف منه المشكلة، ومننقلوش بالحرف |
 | `no_review_link` | مفيش رابط للريفيو نفسه |
-| `buyer_not_identified` | منعرفش لو نفس المشتري كاتب كذا ريفيو |
+| `buyer_not_identified` | مفيش رقم حساب للمشتري، والاسم لوحده مش كفاية لأن ناس كتير بنفس الاسم |
 | `variant_not_stated` | المصدر مقالش الريفيو على أنهي موديل بالظبط |
 
 Creative Radaar بيقبل نفس الملف في الاستيراد، بحد أقصى 500 ريفيو في المرة.

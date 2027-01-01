@@ -11,6 +11,8 @@ interface ScriptSourceReview {
   reviewDate: string | null;
   verifiedPurchase: boolean | null;
   reviewedAsin: string | null;
+  parentAsin: string | null;
+  sourceHash: string | null;
   sourceUrl: string | null;
   textKind: ReviewTextKind | null;
   origin: ReviewOrigin | null;
@@ -18,11 +20,16 @@ interface ScriptSourceReview {
   country: string | null;
 }
 
-/** What still has to be checked before an ad may quote the review. An empty list means it can be quoted. */
+/**
+ * Why an ad may not quote the review word for word yet. `no_permission_to_quote` is always there: no source we read
+ * gives the right to use a buyer's words in an ad, and nothing here records one. The wording can still show which
+ * problem buyers have.
+ */
 export function quoteGaps(review: Pick<ScriptSourceReview, 'sourceUrl' | 'reviewedAsin' | 'reviewerKey'>): string[] {
-  const gaps: string[] = [];
+  const gaps = ['no_permission_to_quote'];
   if (!review.sourceUrl) gaps.push('no_review_link');
-  if (!review.reviewerKey) gaps.push('buyer_not_identified');
+  // Two people can share a shown name, so a name alone does not tell buyers apart.
+  if (!review.reviewerKey?.startsWith('buyer-')) gaps.push('buyer_not_identified');
   if (!review.reviewedAsin) gaps.push('variant_not_stated');
   return gaps;
 }
@@ -51,9 +58,11 @@ export function formatReviewsForScripts(
       verifiedPurchase: r.verifiedPurchase,
       sourceUrl: r.sourceUrl,
       reviewedAsin: r.reviewedAsin,
+      parentAsin: r.parentAsin,
       textKind: r.textKind,
       origin: r.origin,
       savedAt: r.createdAt,
+      sourceHash: r.sourceHash,
       topics: r.topics,
       quoteGaps: quoteGaps(r),
     })),
